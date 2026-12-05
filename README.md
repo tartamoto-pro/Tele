@@ -10,6 +10,9 @@ App para **Android TV y Fire TV** (también funciona en el móvil) para ver la t
 
 La lista de canales sale de [TDTChannels](https://github.com/LaQuay/TDTChannels) y se actualiza sola.
 
-**Descargar:** https://github.com/tartamoto-pro/tele/releases/download/ultima/Tele.apk
+**Instalar en la tele:** abre la app **Downloader** y escribe el código **8266405**
+(o en el navegador: http://aftv.news/8266405).
+
+Enlace directo: https://github.com/tartamoto-pro/tele/releases/download/ultima/Tele.apk
 
 Cada cambio en `main` vuelve a compilar el APK con GitHub Actions.
