@@ -36,6 +36,13 @@
             android:exported="false"
             android:screenOrientation="sensorLandscape" />
 
+        <activity
+            android:name=".YoutubeActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|smallestScreenSize"
+            android:exported="false"
+            android:hardwareAccelerated="true"
+            android:screenOrientation="sensorLandscape" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="es.tartamoto.tele.archivos"

@@ -169,7 +169,7 @@ function pintarInfo() {
     h += ` <span class="sep">·</span> <span class="lbl">Ahora</span> ${esc(p[0][2])} <span class="hora">hasta las ${hhmm(p[0][1])}</span>`;
     if (p[1]) h += ` <span class="sep">·</span> <span class="lbl">${hhmm(p[1][0])}</span> ${esc(p[1][2])}`;
   } else if (c.tipo === 'radio') h += ' <span class="sep">·</span> Radio en directo';
-  else if (!c.urls.length) h += ' <span class="sep">·</span> Se abre en YouTube';
+  else if (!c.urls.length) h += ' <span class="sep">·</span> Emite por YouTube';
   info.innerHTML = h; info.classList.add('ver');
 }
 document.addEventListener('focusin', pintarInfo);
@@ -387,7 +387,8 @@ async function pintarPodcasts() {
 /* ---------- Acciones ---------- */
 function reproducirCanal(c) {
   if (!c.urls.length) {
-    if (c.yt && NATIVO) { aviso('Abriendo en YouTube…'); Nativo.abrir(c.yt); }
+    if (c.yt && NATIVO && typeof Nativo.youtube === 'function') Nativo.youtube(c.nombre, c.yt);
+    else if (c.yt && NATIVO) { aviso('Abriendo en YouTube…'); Nativo.abrir(c.yt); }
     else if (c.yt) window.open(c.yt);
     return;
   }

@@ -243,6 +243,13 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun youtube(nombre: String, url: String) {
+            ui.post {
+                startActivity(Intent(this@MainActivity, YoutubeActivity::class.java).putExtra("nombre", nombre).putExtra("url", url))
+            }
+        }
+
+        @JavascriptInterface
         fun abrir(url: String) {
             ui.post {
                 try {
