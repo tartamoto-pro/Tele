@@ -35,7 +35,7 @@ nav { display: flex; gap: .6rem; flex: 1; min-width: 0; }
 
 main {
   flex: 1; overflow-y: auto; overflow-x: hidden; scrollbar-width: none;
-  padding: .9rem 3rem 6.5rem;
+  padding: .9rem 3rem 1.2rem;
   display: grid; grid-template-columns: repeat(6, 1fr); gap: 1.1rem; align-content: start;
 }
 main::-webkit-scrollbar { display: none; }
@@ -66,7 +66,7 @@ main.pods { grid-template-columns: repeat(6, 1fr); }
   border: .2rem solid #9fb3d9; border-top-color: transparent; border-radius: 50%; animation: gira 1s linear infinite; }
 @keyframes gira { to { transform: rotate(360deg); } }
 
-#ayuda { position: fixed; bottom: 0; left: 0; right: 0; text-align: center; font-size: .75rem; color: #7f93bb; padding: .5rem; background: linear-gradient(transparent, #0b1020 60%); pointer-events: none; }
+#ayuda { flex-shrink: 0; text-align: center; font-size: .75rem; color: #7f93bb; padding: .5rem; background: linear-gradient(transparent, #0b1020 60%); pointer-events: none; }
 
 #aviso {
   position: fixed; left: 50%; bottom: 3rem; transform: translateX(-50%) translateY(2rem); opacity: 0;
@@ -101,15 +101,16 @@ main.pods { grid-template-columns: repeat(6, 1fr); }
 .card .barra i { display: block; height: 100%; background: #ffb347; }
 
 #info {
-  position: fixed; left: 3rem; right: 3rem; bottom: 2.1rem; z-index: 5;
+  flex-shrink: 0; margin: .3rem 3rem 0; min-height: 2.6rem;
   background: rgba(16,24,48,.94); border: .1rem solid rgba(255,255,255,.08); border-radius: 1rem;
   padding: .65rem 1.2rem; font-size: .95rem; color: #dfe7fb;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  opacity: 0; transform: translateY(.6rem); transition: opacity .15s, transform .15s; pointer-events: none;
+  opacity: 0; transition: opacity .15s; pointer-events: none;
 }
-#info.ver { opacity: 1; transform: none; }
+#info.ver { opacity: 1; }
 #info b { color: #fff; }
 #info .sep { color: #5d6f99; margin: 0 .3rem; }
 #info .lbl { color: #ffb347; font-weight: 700; }
 #info .hora { color: #9fb3d9; font-size: .85em; }
-#ayuda { padding: .5rem 3rem .8rem; }
+#ayuda { padding: .35rem 3rem 1.1rem; }
+.card { scroll-margin: 1rem 0; }
