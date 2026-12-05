@@ -1,0 +1,44 @@
+name: Compilar APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Actualizar lista de canales de reserva
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/LaQuay/TDTChannels/master/TELEVISION.md -o /tmp/tv.md && cp /tmp/tv.md app/src/main/assets/web/datos/TELEVISION.md || true
+          curl -fsSL https://raw.githubusercontent.com/LaQuay/TDTChannels/master/RADIO.md -o /tmp/radio.md && cp /tmp/radio.md app/src/main/assets/web/datos/RADIO.md || true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Compilar
+        run: gradle --no-daemon assembleRelease
+
+      - name: Preparar APK
+        run: cp app/build/outputs/apk/release/app-release.apk Tele.apk
+
+      - name: Publicar en Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ultima
+          name: Tele (última versión)
+          body: "Descarga Tele.apk e instálalo en la tele (Fire TV o Android TV). Compilación nº ${{ github.run_number }}."
+          files: Tele.apk
+          make_latest: true

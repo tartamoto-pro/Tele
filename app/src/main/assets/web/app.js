@@ -1,0 +1,492 @@
+'use strict';
+/* Tele: TV, radio y podcasts para Android TV / Fire TV, manejable con el mando. */
+
+const RAW = 'https://raw.githubusercontent.com/LaQuay/TDTChannels/master/';
+const NATIVO = typeof window.Nativo !== 'undefined';
+const $ = s => document.querySelector(s);
+
+const TABS = [
+  { id: 'fav', txt: '⭐ Favoritos' },
+  { id: 'tv', txt: '📺 Televisión' },
+  { id: 'radio', txt: '📻 Radio' },
+  { id: 'pod', txt: '🎙️ Podcasts' },
+];
+
+const GENEROS = [
+  ['top', '🔥 Lo más escuchado', 26], ['1489', 'Noticias', 1489], ['1545', 'Deportes', 1545],
+  ['1303', 'Humor', 1303], ['1487', 'Historia', 1487], ['1488', 'Misterio y crímenes', 1488],
+  ['1324', 'Sociedad y cultura', 1324], ['1533', 'Ciencia', 1533], ['1318', 'Tecnología', 1318],
+  ['1305', 'Niños y familia', 1305], ['1310', 'Música', 1310], ['1304', 'Educación', 1304],
+  ['1321', 'Negocios', 1321], ['1512', 'Salud', 1512], ['1483', 'Ficción', 1483], ['1309', 'Cine y TV', 1309],
+];
+
+const ICONOS = {
+  'Nacionales': '🇪🇸', 'Informativos': '📰', 'Deportivos': '⚽', 'Deportivas': '⚽', 'Infantiles': '🧸',
+  'Autonómicos': '🗺️', 'Autonómicas': '🗺️', 'Musicales': '🎵', 'Religiosos': '⛪', 'Eventuales': '📅',
+  'Streaming': '📡', 'Internacional': '🌍', 'Internacionales': '🌍', 'Deportivos Int.': '🏟️',
+};
+const REGION_PREFERIDA = 'Castilla-La Mancha';
+
+/* ---------- Estado ---------- */
+const est = { tab: 'tv', cat: {}, sub: {} };
+const datos = { tv: null, radio: null };
+let listaActual = [];      // canales visibles ahora (para hacer zapping)
+let podsActuales = [];
+let podAbierto = null;
+
+const guardado = {
+  leer(k, def) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : def; } catch (e) { return def; } },
+  poner(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
+};
+let favs = guardado.leer('favs', []);        // canales de tv y radio
+let misPods = guardado.leer('pods', []);     // podcasts seguidos
+
+/* ---------- Red (a través de Android para evitar bloqueos CORS) ---------- */
+let nPet = 0; const pend = {};
+window.__resp = (id, ok, txt) => { const p = pend[id]; if (!p) return; delete pend[id]; ok ? p.res(txt) : p.rej(new Error(txt)); };
+function get(url, ms = 30000) {
+  if (NATIVO) {
+    return new Promise((res, rej) => {
+      const id = 'p' + (++nPet); pend[id] = { res, rej };
+      Nativo.get(url, id);
+      setTimeout(() => { if (pend[id]) { delete pend[id]; rej(new Error('Tiempo agotado')); } }, ms);
+    });
+  }
+  return fetch(url).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); });
+}
+function pedirTexto(titulo) {
+  if (NATIVO) return new Promise(res => { const id = 't' + (++nPet); pend[id] = { res, rej: () => res('') }; Nativo.pedirTexto(titulo, id); });
+  return Promise.resolve(prompt(titulo) || '');
+}
+
+/* ---------- Lectura de las listas de TDTChannels ---------- */
+function parsear(md, tipo) {
+  const cats = []; let cat = null, sub = null;
+  const getCat = nombre => { let c = cats.find(x => x.nombre === nombre); if (!c) { c = { nombre, canales: [], subs: [] }; cats.push(c); } return c; };
+  for (const linea of md.split('\n')) {
+    const l = linea.trim();
+    let m;
+    if ((m = l.match(/^###\s+(.+)/))) { sub = m[1].trim(); continue; }
+    if ((m = l.match(/^##\s+(.+)/))) {
+      let n = m[1].trim(); sub = null;
+      const mi = n.match(/^Int\.\s*(.+)/);
+      if (mi) { n = 'Internacional'; sub = mi[1].trim(); }
+      cat = getCat(n); continue;
+    }
+    if (!cat || !l.startsWith('|') || /^\|\s*-/.test(l) || /^\|\s*(Canal|Emisoras?)\s*\|/.test(l)) continue;
+    const celdas = l.split('|').map(s => s.trim());
+    const nombre = celdas[1]; if (!nombre) continue;
+    const urls = []; let yt = null, logo = '';
+    for (const mm of (celdas[2] || '').matchAll(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g)) {
+      const t = mm[1].split('#')[0].trim().toLowerCase(), u = mm[2];
+      if (u.includes('[')) continue;
+      if (t === 'youtube') { yt = yt || u; continue; }
+      if (/youtube\.com|youtu\.be|dailymotion|twitch\.tv|\.html?(\?|$)|\.php(\?|$)/i.test(u)) continue;
+      if (['m3u8', 'mp3', 'aac', 'stream', 'mpd', 'ogg', 'opus'].includes(t)) urls.push(u);
+    }
+    const ml = (celdas[4] || '').match(/\((https?:[^)\s]+)\)/); if (ml) logo = ml[1];
+    if (!urls.length && !yt) continue;
+    const grupo = sub || cat.nombre;
+    const canal = { id: tipo + '|' + cat.nombre + '|' + grupo + '|' + nombre, tipo, nombre, logo, urls, yt, cat: cat.nombre, grupo };
+    if (sub) {
+      let s = cat.subs.find(x => x.nombre === sub);
+      if (!s) { s = { nombre: sub, canales: [] }; cat.subs.push(s); }
+      s.canales.push(canal);
+    } else cat.canales.push(canal);
+  }
+  for (const c of cats) {
+    // Primero los que se ven dentro de la app; los de YouTube al final
+    const ord = arr => arr.sort((a, b) => (a.urls.length ? 0 : 1) - (b.urls.length ? 0 : 1));
+    ord(c.canales); c.subs.forEach(s => ord(s.canales));
+    const i = c.subs.findIndex(s => s.nombre === REGION_PREFERIDA);
+    if (i > 0) c.subs.unshift(c.subs.splice(i, 1)[0]);
+    c.total = c.canales.length + c.subs.reduce((n, s) => n + s.canales.length, 0);
+  }
+  return cats.filter(c => c.total > 0);
+}
+
+async function cargarLista(tipo) {
+  const fich = tipo === 'tv' ? 'TELEVISION.md' : 'RADIO.md';
+  const clave = 'md_' + tipo;
+  const cache = guardado.leer(clave, null);
+  let md = cache && cache.txt;
+  const fresco = cache && (Date.now() - cache.t < 6 * 3600e3);
+  if (!md) {
+    try { md = await get(RAW + fich, 12000); guardado.poner(clave, { t: Date.now(), txt: md }); }
+    catch (e) { md = await fetch('datos/' + fich).then(r => r.text()); }
+  } else if (!fresco) {
+    // Actualizamos en segundo plano para la próxima vez
+    get(RAW + fich).then(t => guardado.poner(clave, { t: Date.now(), txt: t })).catch(() => {});
+  }
+  datos[tipo] = parsear(md, tipo);
+  return datos[tipo];
+}
+
+/* ---------- Podcasts (directorio de Apple Podcasts) ---------- */
+const normPod = r => ({ id: String(r.collectionId), nombre: r.collectionName || r.trackName, autor: r.artistName || '', img: r.artworkUrl600 || r.artworkUrl100 || '', feed: r.feedUrl });
+const cachePods = {};
+async function topPodcasts(genero) {
+  if (cachePods[genero]) return cachePods[genero];
+  const url = `https://itunes.apple.com/es/rss/toppodcasts/limit=60${genero && genero !== 26 ? '/genre=' + genero : ''}/json`;
+  let ents = JSON.parse(await get(url)).feed.entry || [];
+  if (!Array.isArray(ents)) ents = [ents];
+  const ids = ents.map(e => e.id && e.id.attributes && e.id.attributes['im:id']).filter(Boolean);
+  if (!ids.length) return [];
+  const res = JSON.parse(await get('https://itunes.apple.com/lookup?country=ES&id=' + ids.join(','))).results || [];
+  const porId = {}; res.forEach(r => { porId[String(r.collectionId)] = r; });
+  return (cachePods[genero] = ids.map(i => porId[i]).filter(r => r && r.feedUrl).map(normPod));
+}
+async function topNuevo() {
+  const j = JSON.parse(await get('https://rss.marketingtools.apple.com/api/v2/es/podcasts/top/50/podcasts.json'));
+  const ids = ((j.feed && j.feed.results) || []).map(r => r.id);
+  if (!ids.length) return [];
+  const res = JSON.parse(await get('https://itunes.apple.com/lookup?country=ES&id=' + ids.join(','))).results || [];
+  const porId = {}; res.forEach(r => { porId[String(r.collectionId)] = r; });
+  return ids.map(i => porId[i]).filter(r => r && r.feedUrl).map(normPod);
+}
+async function buscarPodcasts(t) {
+  const j = JSON.parse(await get('https://itunes.apple.com/search?media=podcast&entity=podcast&country=ES&limit=60&term=' + encodeURIComponent(t)));
+  return (j.results || []).filter(r => r.feedUrl).map(normPod);
+}
+async function episodios(feed) {
+  const xml = await get(feed, 45000);
+  const doc = new DOMParser().parseFromString(xml, 'text/xml');
+  const txt = (n, tag) => { const e = n.getElementsByTagName(tag)[0]; return e ? e.textContent.trim() : ''; };
+  const out = [];
+  for (const it of Array.from(doc.getElementsByTagName('item')).slice(0, 150)) {
+    const enc = it.getElementsByTagName('enclosure')[0];
+    const url = enc && enc.getAttribute('url'); if (!url) continue;
+    out.push({ titulo: txt(it, 'title'), url, fecha: new Date(txt(it, 'pubDate')), dur: txt(it, 'itunes:duration') });
+  }
+  return out;
+}
+
+/* ---------- Utilidades de interfaz ---------- */
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const iniciales = n => n.replace(/[^\p{L}\p{N} ]/gu, '').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase();
+let tAviso;
+function aviso(t) { const a = $('#aviso'); a.textContent = t; a.classList.add('ver'); clearTimeout(tAviso); tAviso = setTimeout(() => a.classList.remove('ver'), 2200); }
+function el(tag, cls, html) { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; e.tabIndex = -1; return e; }
+function enfocar(e) { if (!e) return; e.focus({ preventScroll: true }); e.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+const esFav = c => favs.some(f => f.id === c.id);
+
+function fmtDur(d) {
+  if (!d) return '';
+  let s = 0;
+  if (/^\d+$/.test(d)) s = +d; else d.split(':').forEach(p => { s = s * 60 + (+p || 0); });
+  const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+  return h ? `${h} h ${m} min` : `${m} min`;
+}
+const fmtFecha = f => isNaN(f) ? '' : f.toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: (new Date().getFullYear() !== f.getFullYear()) ? 'numeric' : undefined });
+
+/* ---------- Pintado ---------- */
+function pintarTabs() {
+  const nav = $('#tabs'); nav.innerHTML = '';
+  for (const t of TABS) {
+    const b = el('div', 'tab f' + (t.id === est.tab ? ' activo' : ''), t.txt);
+    b.dataset.tab = t.id;
+    b.onclick = () => cambiarTab(t.id);
+    nav.appendChild(b);
+  }
+}
+
+function chip(txt, n, activo, accion, alEnfocar = true) {
+  const c = el('div', 'chip f' + (activo ? ' activo' : ''), esc(txt) + (n != null ? `<span class="n">${n}</span>` : ''));
+  c.onclick = accion;
+  c.addEventListener('focus', () => { clearTimeout(chip.t); if (alEnfocar && !c.classList.contains('activo')) chip.t = setTimeout(accion, 350); });
+  return c;
+}
+
+function tarjetaCanal(c) {
+  const d = el('div', 'card f');
+  const logo = c.logo ? `<img src="${esc(c.logo)}" alt="" onerror="this.outerHTML='<span class=ini>${esc(iniciales(c.nombre))}</span>'">` : `<span class="ini">${esc(iniciales(c.nombre))}</span>`;
+  d.innerHTML = `<div class="logo">${logo}</div><div class="nom">${esc(c.nombre)}</div>` +
+    (est.tab === 'fav' ? `<div class="sub">${esc(c.tipo === 'radio' ? '📻 ' : '📺 ')}${esc(c.grupo)}</div>` : '') +
+    (esFav(c) ? '<div class="fav">⭐</div>' : '') + (!c.urls.length ? '<div class="yt">YouTube</div>' : '');
+  d.onclick = () => reproducirCanal(c);
+  d.largo = () => alternarFav(c, d);
+  d.canal = c;
+  return d;
+}
+
+function tarjetaPod(p) {
+  const d = el('div', 'card pod f');
+  d.innerHTML = `<div class="logo">${p.img ? `<img src="${esc(p.img)}" alt="">` : ''}</div><div class="nom">${esc(p.nombre)}</div><div class="sub">${esc(p.autor)}</div>` +
+    (misPods.some(x => x.id === p.id) ? '<div class="fav">⭐</div>' : '');
+  d.onclick = () => abrirPodcast(p);
+  d.largo = () => alternarPod(p, d);
+  return d;
+}
+
+function vacio(html, cargando) { const v = el('div', 'vacio' + (cargando ? ' cargando' : ''), html); v.tabIndex = undefined; v.removeAttribute('tabindex'); return v; }
+
+function cambiarTab(id) {
+  if (est.tab === id && $('#rejilla').children.length) return;
+  est.tab = id;
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('activo', t.dataset.tab === id));
+  $('#ayuda').textContent = id === 'pod'
+    ? 'OK: ver episodios · Mantén OK pulsado (o botón ☰): seguir el podcast · Atrás: volver'
+    : 'OK: ver · Mantén OK pulsado (o botón ☰): añadir a favoritos · ▲ ▼ dentro del canal: cambiar de canal · Atrás: volver';
+  guardado.poner('tab', id);
+  if (id === 'fav') pintarFavoritos();
+  else if (id === 'pod') pintarPodcasts();
+  else pintarCanales(id);
+}
+
+async function pintarCanales(tipo) {
+  const cats = $('#cats'), subs = $('#subs'), rej = $('#rejilla');
+  rej.className = '';
+  if (!datos[tipo]) {
+    cats.innerHTML = ''; subs.innerHTML = ''; rej.innerHTML = '';
+    rej.appendChild(vacio('Cargando ' + (tipo === 'tv' ? 'canales' : 'emisoras'), true));
+    try { await cargarLista(tipo); } catch (e) { rej.innerHTML = ''; rej.appendChild(vacio('No se ha podido cargar la lista. Revisa la conexión.')); return; }
+    if (est.tab !== tipo) return;
+  }
+  const lista = datos[tipo];
+  let cat = lista.find(c => c.nombre === est.cat[tipo]) || lista[0];
+  est.cat[tipo] = cat.nombre;
+  cats.innerHTML = '';
+  for (const c of lista) cats.appendChild(chip((ICONOS[c.nombre] ? ICONOS[c.nombre] + ' ' : '') + c.nombre, c.total, c === cat, () => {
+    est.cat[tipo] = c.nombre; const f = document.activeElement; pintarCanales(tipo).then(() => restaurarFoco(f, '#cats'));
+  }));
+  subs.innerHTML = '';
+  let canales = cat.canales;
+  if (cat.subs.length) {
+    const opciones = cat.canales.length ? [{ nombre: 'Todos', canales: cat.canales }, ...cat.subs] : cat.subs;
+    let s = opciones.find(x => x.nombre === est.sub[cat.nombre]) || opciones[0];
+    est.sub[cat.nombre] = s.nombre;
+    for (const o of opciones) subs.appendChild(chip(o.nombre, o.canales.length, o === s, () => {
+      est.sub[cat.nombre] = o.nombre; const f = document.activeElement; pintarCanales(tipo).then(() => restaurarFoco(f, '#subs'));
+    }));
+    canales = s.canales;
+  }
+  rej.innerHTML = '';
+  listaActual = canales;
+  canales.forEach(c => rej.appendChild(tarjetaCanal(c)));
+  rej.scrollTop = 0;
+}
+
+// Tras repintar, deja el foco en el mismo chip (por texto) para no perder la posición
+function restaurarFoco(anterior, fila) {
+  if (!anterior) return;
+  const t = anterior.textContent;
+  const igual = Array.from(document.querySelectorAll(fila + ' .f')).find(e => e.textContent === t);
+  if (igual) enfocar(igual);
+}
+
+function pintarFavoritos() {
+  $('#cats').innerHTML = ''; $('#subs').innerHTML = '';
+  const rej = $('#rejilla'); rej.className = ''; rej.innerHTML = '';
+  const tv = favs.filter(f => f.tipo === 'tv'), ra = favs.filter(f => f.tipo === 'radio');
+  listaActual = [...tv, ...ra];
+  if (!favs.length && !misPods.length) {
+    rej.appendChild(vacio('Aún no tienes favoritos.<br>Ve a <b>Televisión</b> o <b>Radio</b>, ponte encima de un canal y <b>mantén pulsado OK</b> (o pulsa el botón ☰ del mando).'));
+    return;
+  }
+  listaActual.forEach(c => rej.appendChild(tarjetaCanal(c)));
+  misPods.forEach(p => rej.appendChild(tarjetaPod(p)));
+}
+
+async function pintarPodcasts() {
+  const cats = $('#cats'), rej = $('#rejilla');
+  $('#subs').innerHTML = '';
+  rej.className = 'pods';
+  const g = est.cat.pod || (misPods.length ? 'mis' : 'top');
+  est.cat.pod = g;
+  cats.innerHTML = '';
+  const elegir = id => () => { est.cat.pod = id; const f = document.activeElement; pintarPodcasts().then(() => restaurarFoco(f, '#cats')); };
+  cats.appendChild(chip('⭐ Mis podcasts', misPods.length, g === 'mis', elegir('mis')));
+  const cb = chip('🔎 Buscar', null, g === 'buscar', async () => {
+    const t = (await pedirTexto('¿Qué podcast buscas?')).trim();
+    if (!t) return;
+    est.cat.pod = 'buscar'; est.busqueda = t;
+    await pintarPodcasts(); restaurarFoco(cb, '#cats');
+  }, false);
+  cats.appendChild(cb);
+  GENEROS.forEach(([id, n]) => cats.appendChild(chip(n, null, g === id, elegir(id))));
+
+  rej.innerHTML = '';
+  if (g === 'mis') {
+    if (!misPods.length) { rej.appendChild(vacio('Todavía no sigues ningún podcast.<br>Busca uno o mira <b>Lo más escuchado</b> y mantén pulsado OK para seguirlo.')); return; }
+    podsActuales = misPods; misPods.forEach(p => rej.appendChild(tarjetaPod(p))); return;
+  }
+  rej.appendChild(vacio(g === 'buscar' ? 'Buscando «' + esc(est.busqueda || '') + '»' : 'Cargando podcasts', true));
+  let res;
+  try {
+    if (g === 'buscar') res = await buscarPodcasts(est.busqueda || '');
+    else {
+      const gen = GENEROS.find(x => x[0] === g);
+      try { res = await topPodcasts(gen[2]); } catch (e) { res = null; }
+      if (!res || !res.length) res = gen[2] === 26 ? await topNuevo() : await buscarPodcasts(gen[1]);
+    }
+  } catch (e) {
+    if (est.cat.pod !== g || est.tab !== 'pod') return;
+    rej.innerHTML = ''; rej.appendChild(vacio('No se han podido cargar los podcasts. Revisa la conexión.')); return;
+  }
+  if (est.cat.pod !== g || est.tab !== 'pod') return;
+  rej.innerHTML = '';
+  podsActuales = res;
+  if (!res.length) { rej.appendChild(vacio('No se ha encontrado nada.')); return; }
+  res.forEach(p => rej.appendChild(tarjetaPod(p)));
+}
+
+/* ---------- Acciones ---------- */
+function reproducirCanal(c) {
+  if (!c.urls.length) {
+    if (c.yt && NATIVO) { aviso('Abriendo en YouTube…'); Nativo.abrir(c.yt); }
+    else if (c.yt) window.open(c.yt);
+    return;
+  }
+  const lista = listaActual.filter(x => x.urls.length && x.tipo === c.tipo);
+  const i = Math.max(0, lista.findIndex(x => x.id === c.id));
+  const datosPlay = { tipo: c.tipo, indice: i, lista: lista.map(x => ({ nombre: x.nombre, sub: x.grupo, logo: x.logo, urls: x.urls })) };
+  if (NATIVO) Nativo.reproducir(JSON.stringify(datosPlay));
+  else { console.log('reproducir', datosPlay); aviso('▶ ' + c.nombre + ' (solo funciona en la tele)'); }
+}
+
+function alternarFav(c, tarjeta) {
+  if (esFav(c)) { favs = favs.filter(f => f.id !== c.id); aviso('Quitado de favoritos'); }
+  else { favs.push(c); aviso('⭐ Añadido a favoritos'); }
+  guardado.poner('favs', favs);
+  if (est.tab === 'fav') { const i = Array.from(tarjeta.parentNode.children).indexOf(tarjeta); pintarFavoritos(); const r = $('#rejilla').children; enfocar(r[Math.min(i, r.length - 1)]); return; }
+  const marca = tarjeta.querySelector('.fav');
+  if (esFav(c)) { if (!marca) tarjeta.insertAdjacentHTML('beforeend', '<div class="fav">⭐</div>'); } else if (marca) marca.remove();
+}
+
+function alternarPod(p, tarjeta) {
+  const ya = misPods.some(x => x.id === p.id);
+  if (ya) { misPods = misPods.filter(x => x.id !== p.id); aviso('Has dejado de seguirlo'); }
+  else { misPods.unshift(p); aviso('⭐ Ahora lo sigues'); }
+  guardado.poner('pods', misPods);
+  if (tarjeta) {
+    const marca = tarjeta.querySelector('.fav');
+    if (!ya) { if (!marca) tarjeta.insertAdjacentHTML('beforeend', '<div class="fav">⭐</div>'); } else if (marca) marca.remove();
+  }
+}
+
+let focoAntesCapa = null;
+async function abrirPodcast(p) {
+  podAbierto = p; focoAntesCapa = document.activeElement;
+  const capa = $('#capa'); capa.hidden = false;
+  const im = $('#capa-img'); im.style.visibility = p.img ? 'visible' : 'hidden'; im.onerror = () => { im.style.visibility = 'hidden'; }; im.src = p.img || '';
+  $('#capa-titulo').textContent = p.nombre;
+  $('#capa-autor').textContent = p.autor;
+  const bots = $('#capa-botones'); bots.innerHTML = '';
+  const bSeg = el('div', 'chip f');
+  const ponTxt = () => { bSeg.textContent = misPods.some(x => x.id === p.id) ? '✓ Siguiendo' : '⭐ Seguir'; };
+  ponTxt(); bSeg.onclick = () => { alternarPod(p, focoAntesCapa && focoAntesCapa.classList.contains('pod') ? focoAntesCapa : null); ponTxt(); };
+  bots.appendChild(bSeg);
+  const lista = $('#capa-lista'); lista.innerHTML = '';
+  const v = vacio('Cargando episodios', true); lista.appendChild(v);
+  enfocar(bSeg);
+  let eps;
+  try { eps = await episodios(p.feed); } catch (e) { if (podAbierto === p) { lista.innerHTML = ''; lista.appendChild(vacio('No se han podido cargar los episodios.')); } return; }
+  if (podAbierto !== p) return;
+  lista.innerHTML = '';
+  if (!eps.length) { lista.appendChild(vacio('Este podcast no tiene episodios de audio.')); return; }
+  eps.forEach((e, i) => {
+    const r = el('div', 'epi f', `<div class="t">${esc(e.titulo)}</div><div class="m">${esc(fmtFecha(e.fecha))}${e.dur ? ' · ' + esc(fmtDur(e.dur)) : ''}</div>`);
+    r.onclick = () => {
+      const d = { tipo: 'podcast', indice: 0, lista: [{ nombre: e.titulo, sub: p.nombre, logo: p.img, urls: [e.url] }] };
+      if (NATIVO) Nativo.reproducir(JSON.stringify(d)); else aviso('▶ ' + e.titulo + ' (solo funciona en la tele)');
+    };
+    lista.appendChild(r);
+  });
+  if (document.activeElement === bSeg) enfocar(lista.firstElementChild);
+}
+function cerrarCapa() { $('#capa').hidden = true; podAbierto = null; if (est.tab === 'pod' && est.cat.pod === 'mis') pintarPodcasts(); enfocar(focoAntesCapa && document.contains(focoAntesCapa) ? focoAntesCapa : $('#rejilla .f')); }
+
+/* ---------- Navegación con el mando ---------- */
+const grupoDe = e => e && e.closest('[data-grupo]') && e.closest('[data-grupo]').dataset.grupo;
+function candidatos() {
+  const raiz = $('#capa').hidden ? document : $('#capa');
+  return Array.from(raiz.querySelectorAll('.f')).filter(e => e.offsetParent !== null && !( $('#capa').hidden === true && e.closest('#capa')));
+}
+function mover(dir) {
+  const act = document.activeElement;
+  const todos = candidatos();
+  if (!act || !act.classList.contains('f') || !todos.includes(act)) { enfocar(todos.find(e => grupoDe(e) === 'rejilla' || grupoDe(e) === 'capa-lista') || todos[0]); return; }
+  const a = act.getBoundingClientRect();
+  const ax = a.left + a.width / 2, ay = a.top + a.height / 2;
+  let mejor = null, md = Infinity;
+  for (const e of todos) {
+    if (e === act) continue;
+    const r = e.getBoundingClientRect();
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    let d;
+    if (dir === 'der' || dir === 'izq') {
+      const solapa = r.top < a.bottom - 2 && r.bottom > a.top + 2;
+      if (!solapa) continue;
+      const dx = dir === 'der' ? x - ax : ax - x;
+      if (dx <= 2) continue;
+      d = dx + Math.abs(y - ay) * 2;
+    } else {
+      const dy = dir === 'aba' ? y - ay : ay - y;
+      if (dy <= Math.min(a.height, r.height) / 2) continue;
+      d = dy * 3 + Math.abs(x - ax);
+    }
+    if (d < md) { md = d; mejor = e; }
+  }
+  if (!mejor) return;
+  // Al entrar en otra fila (pestañas / categorías), ir al elemento activo de esa fila
+  const g = grupoDe(mejor);
+  if (g !== grupoDe(act) && (g === 'tabs' || g === 'cats' || g === 'subs')) {
+    const activo = document.querySelector(`[data-grupo="${g}"] .activo`);
+    if (activo) mejor = activo;
+  }
+  enfocar(mejor);
+}
+
+let ultimoAtras = 0;
+window.atras = function () {
+  if (!$('#capa').hidden) { cerrarCapa(); return true; }
+  const g = grupoDe(document.activeElement);
+  const activoDe = s => document.querySelector(`[data-grupo="${s}"] .activo`) || document.querySelector(`[data-grupo="${s}"] .f`);
+  if (g === 'rejilla' || g === 'subs') { const c = activoDe('cats'); if (c) { enfocar(c); return true; } }
+  if (g !== 'tabs') { enfocar(activoDe('tabs')); return true; }
+  if (Date.now() - ultimoAtras < 2500) { if (NATIVO) Nativo.salir(); return true; }
+  ultimoAtras = Date.now(); aviso('Pulsa Atrás otra vez para salir');
+  return true;
+};
+window.teclaMenu = function () { const e = document.activeElement; if (e && e.largo) e.largo(); };
+
+let okDesde = 0, okLargo = false, okPulsado = false;
+document.addEventListener('keydown', ev => {
+  const k = ev.key;
+  const dirs = { ArrowUp: 'arr', ArrowDown: 'aba', ArrowLeft: 'izq', ArrowRight: 'der' };
+  if (dirs[k]) { ev.preventDefault(); mover(dirs[k]); return; }
+  if (k === 'Enter' || k === ' ' || ev.keyCode === 23) {
+    ev.preventDefault();
+    if (!okPulsado) { okPulsado = true; okDesde = Date.now(); okLargo = false; return; }
+    if (!okLargo && Date.now() - okDesde > 650) { okLargo = true; window.teclaMenu(); }
+    return;
+  }
+  if (k === 'Escape' || k === 'Backspace' || k === 'BrowserBack' || k === 'GoBack') { ev.preventDefault(); window.atras(); return; }
+  if (k === 'ContextMenu' || k === 'm') { ev.preventDefault(); window.teclaMenu(); }
+});
+document.addEventListener('keyup', ev => {
+  if (ev.key === 'Enter' || ev.key === ' ' || ev.keyCode === 23) {
+    ev.preventDefault();
+    const fueLargo = okLargo; okPulsado = false; okLargo = false;
+    if (fueLargo) return;
+    const e = document.activeElement;
+    if (e && e.classList.contains('f')) { clearTimeout(chip.t); e.click(); }
+  }
+});
+// Si se usa ratón o pantalla táctil
+document.addEventListener('mouseover', ev => { const f = ev.target.closest && ev.target.closest('.f'); if (f && f !== document.activeElement) f.focus({ preventScroll: true }); });
+
+/* ---------- Arranque ---------- */
+function reloj() { const d = new Date(); $('#reloj').textContent = d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }); }
+reloj(); setInterval(reloj, 10000);
+pintarTabs();
+(async () => {
+  const inicio = favs.length ? 'fav' : (guardado.leer('tab', 'tv') === 'fav' ? 'tv' : guardado.leer('tab', 'tv'));
+  est.tab = null; cambiarTab(inicio);
+  // Dar tiempo a pintar y poner el foco en el primer canal
+  const esperar = ms => new Promise(r => setTimeout(r, ms));
+  for (let i = 0; i < 40 && !document.querySelector('#rejilla .f'); i++) await esperar(150);
+  enfocar(document.querySelector('#rejilla .f') || document.querySelector('.tab.activo'));
+  // Precargar la otra lista
+  setTimeout(() => { if (!datos.tv) cargarLista('tv').catch(() => {}); if (!datos.radio) cargarLista('radio').catch(() => {}); }, 3000);
+})();

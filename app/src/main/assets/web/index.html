@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Tele</title>
+<link rel="stylesheet" href="estilos.css">
+</head>
+<body>
+<header>
+  <div class="marca"><span class="ico">📺</span> Tele</div>
+  <nav id="tabs" data-grupo="tabs"></nav>
+  <div id="reloj"></div>
+</header>
+<div id="cats" class="fila" data-grupo="cats"></div>
+<div id="subs" class="fila" data-grupo="subs"></div>
+<main id="rejilla" data-grupo="rejilla"></main>
+<div id="ayuda">OK: ver · Mantén OK pulsado (o botón ☰): añadir a favoritos · Atrás: volver</div>
+
+<div id="capa" hidden>
+  <div class="capa-cab">
+    <img id="capa-img" alt="">
+    <div class="capa-txt">
+      <div id="capa-titulo"></div>
+      <div id="capa-autor"></div>
+      <div id="capa-botones" data-grupo="capa-botones"></div>
+    </div>
+  </div>
+  <div id="capa-lista" data-grupo="capa-lista"></div>
+</div>
+
+<div id="aviso"></div>
+<script src="app.js"></script>
+</body>
+</html>
