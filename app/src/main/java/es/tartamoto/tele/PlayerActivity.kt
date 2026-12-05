@@ -40,7 +40,8 @@ import kotlin.concurrent.thread
 @OptIn(UnstableApi::class)
 class PlayerActivity : Activity() {
 
-    data class Item(val nombre: String, val sub: String, val logo: String, val urls: List<String>)
+    data class Prog(val ini: Long, val fin: Long, val titulo: String)
+    data class Item(val nombre: String, val sub: String, val logo: String, val urls: List<String>, val progs: List<Prog>)
 
     private lateinit var player: ExoPlayer
     private lateinit var vista: PlayerView
@@ -51,6 +52,7 @@ class PlayerActivity : Activity() {
     private lateinit var bandaNombre: TextView
     private lateinit var bandaEstado: TextView
     private lateinit var bandaPos: TextView
+    private lateinit var bandaProg: TextView
 
     private var lista = listOf<Item>()
     private var idx = 0
@@ -78,7 +80,13 @@ class PlayerActivity : Activity() {
             val u = o.optJSONArray("urls")
             val urls = mutableListOf<String>()
             if (u != null) for (j in 0 until u.length()) urls.add(u.getString(j))
-            l.add(Item(o.optString("nombre"), o.optString("sub"), o.optString("logo"), urls))
+            val pr = mutableListOf<Prog>()
+            val pa = o.optJSONArray("progs")
+            if (pa != null) for (j in 0 until pa.length()) {
+                val x = pa.optJSONArray(j) ?: continue
+                pr.add(Prog(x.optLong(0), x.optLong(1), x.optString(2)))
+            }
+            l.add(Item(o.optString("nombre"), o.optString("sub"), o.optString("logo"), urls, pr))
         }
         lista = l
         if (lista.isEmpty()) { finish(); return }
@@ -192,6 +200,12 @@ class PlayerActivity : Activity() {
         bandaNombre.textSize = 28f
         bandaNombre.typeface = Typeface.DEFAULT_BOLD
         banda.addView(bandaNombre)
+        bandaProg = TextView(this)
+        bandaProg.setTextColor(Color.WHITE)
+        bandaProg.textSize = 19f
+        bandaProg.setPadding(0, pad / 3, 0, pad / 3)
+        bandaProg.maxWidth = (resources.displayMetrics.widthPixels * 0.8).toInt()
+        banda.addView(bandaProg)
         bandaEstado = TextView(this)
         bandaEstado.setTextColor(Color.parseColor("#c9d6f0"))
         bandaEstado.textSize = 18f
@@ -214,7 +228,26 @@ class PlayerActivity : Activity() {
 
     private fun actual() = lista[idx]
 
+    private fun hora(seg: Long): String {
+        val c = java.util.Calendar.getInstance()
+        c.timeInMillis = seg * 1000
+        return String.format("%02d:%02d", c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE))
+    }
+
+    private fun actualizarProg() {
+        val ahora = System.currentTimeMillis() / 1000
+        val ps = actual().progs
+        val i = ps.indexOfFirst { it.ini <= ahora && it.fin > ahora }
+        if (i < 0) { bandaProg.visibility = View.GONE; return }
+        val p = ps[i]
+        var txt = "▶ Ahora: ${p.titulo}  (hasta las ${hora(p.fin)})"
+        ps.getOrNull(i + 1)?.let { txt += "\n${hora(it.ini)}  Después: ${it.titulo}" }
+        bandaProg.text = txt
+        bandaProg.visibility = View.VISIBLE
+    }
+
     private fun mostrarBanda(ms: Long = 5000) {
+        actualizarProg()
         banda.visibility = View.VISIBLE
         ui.removeCallbacks(ocultarBanda)
         if (ms > 0) ui.postDelayed(ocultarBanda, ms)

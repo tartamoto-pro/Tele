@@ -38,8 +38,17 @@ const guardado = {
   leer(k, def) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : def; } catch (e) { return def; } },
   poner(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
 };
-let favs = guardado.leer('favs', []);        // canales de tv y radio
-let misPods = guardado.leer('pods', []);     // podcasts seguidos
+// Lo importante (favoritos, podcasts seguidos) se guarda en la propia app de Android,
+// así no se pierde aunque la web se actualice o se use la copia sin conexión.
+const fijo = {
+  leer(k, def) {
+    try { if (NATIVO && Nativo.leer) { const v = Nativo.leer(k); return v ? JSON.parse(v) : guardado.leer(k, def); } } catch (e) {}
+    return guardado.leer(k, def);
+  },
+  poner(k, v) { try { if (NATIVO && Nativo.guardar) Nativo.guardar(k, JSON.stringify(v)); } catch (e) {} guardado.poner(k, v); },
+};
+let favs = fijo.leer('favs', []);        // canales de tv y radio
+let misPods = fijo.leer('pods', []);     // podcasts seguidos
 
 /* ---------- Red (a través de Android para evitar bloqueos CORS) ---------- */
 let nPet = 0; const pend = {};
@@ -122,6 +131,49 @@ async function cargarLista(tipo) {
   return datos[tipo];
 }
 
+/* ---------- Programación (la misma guía que la app de programación de TV) ---------- */
+const EPG_URL = 'https://raw.githubusercontent.com/tartamoto-pro/Tele/datos/epg.json';
+let epg = guardado.leer('epg', null);
+async function cargarEpg() {
+  if (epg && Date.now() / 1000 - epg.t < 2 * 3600) return;
+  try { const j = JSON.parse(await get(EPG_URL)); if (j && j.c) { epg = j; guardado.poner('epg', j); refrescarAhora(); } } catch (e) {}
+}
+function progsDe(c) {
+  if (!epg || c.tipo !== 'tv') return [];
+  const ahora = Date.now() / 1000;
+  return (epg.c[c.nombre] || []).filter(p => p[1] > ahora);
+}
+function ahoraDe(c) { const p = progsDe(c); return p.length && p[0][0] <= Date.now() / 1000 ? p : null; }
+const hhmm = seg => new Date(seg * 1000).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+function htmlAhora(c) {
+  const p = ahoraDe(c); if (!p) return '';
+  const pct = Math.max(2, Math.min(100, Math.round((Date.now() / 1000 - p[0][0]) / (p[0][1] - p[0][0]) * 100)));
+  return `<div class="ahora">${esc(p[0][2])}</div><div class="barra"><i style="width:${pct}%"></i></div>`;
+}
+function refrescarAhora() {
+  document.querySelectorAll('.card').forEach(d => {
+    if (!d.canal || d.canal.tipo !== 'tv') return;
+    d.querySelectorAll('.ahora,.barra').forEach(x => x.remove());
+    const h = htmlAhora(d.canal); if (h) d.querySelector('.nom').insertAdjacentHTML('afterend', h);
+  });
+  pintarInfo();
+}
+// Barra inferior con lo que echan en el canal seleccionado
+function pintarInfo() {
+  const e = document.activeElement, info = $('#info');
+  const c = e && e.canal;
+  if (!c) { info.innerHTML = ''; info.classList.remove('ver'); return; }
+  let h = `<b>${esc(c.nombre)}</b>`;
+  const p = progsDe(c);
+  if (p.length && p[0][0] <= Date.now() / 1000) {
+    h += ` <span class="sep">·</span> <span class="lbl">Ahora</span> ${esc(p[0][2])} <span class="hora">hasta las ${hhmm(p[0][1])}</span>`;
+    if (p[1]) h += ` <span class="sep">·</span> <span class="lbl">${hhmm(p[1][0])}</span> ${esc(p[1][2])}`;
+  } else if (c.tipo === 'radio') h += ' <span class="sep">·</span> Radio en directo';
+  else if (!c.urls.length) h += ' <span class="sep">·</span> Se abre en YouTube';
+  info.innerHTML = h; info.classList.add('ver');
+}
+document.addEventListener('focusin', pintarInfo);
+
 /* ---------- Podcasts (directorio de Apple Podcasts) ---------- */
 const normPod = r => ({ id: String(r.collectionId), nombre: r.collectionName || r.trackName, autor: r.artistName || '', img: r.artworkUrl600 || r.artworkUrl100 || '', feed: r.feedUrl });
 const cachePods = {};
@@ -188,6 +240,8 @@ function pintarTabs() {
     b.onclick = () => cambiarTab(t.id);
     nav.appendChild(b);
   }
+  const u = el('div', 'tab f extra', '⟳ Actualizar'); u.id = 'actualizar'; u.onclick = actualizar;
+  nav.appendChild(u);
 }
 
 function chip(txt, n, activo, accion, alEnfocar = true) {
@@ -202,7 +256,7 @@ function tarjetaCanal(c) {
   const logo = c.logo ? `<img src="${esc(c.logo)}" alt="" onerror="this.outerHTML='<span class=ini>${esc(iniciales(c.nombre))}</span>'">` : `<span class="ini">${esc(iniciales(c.nombre))}</span>`;
   d.innerHTML = `<div class="logo">${logo}</div><div class="nom">${esc(c.nombre)}</div>` +
     (est.tab === 'fav' ? `<div class="sub">${esc(c.tipo === 'radio' ? '📻 ' : '📺 ')}${esc(c.grupo)}</div>` : '') +
-    (esFav(c) ? '<div class="fav">⭐</div>' : '') + (!c.urls.length ? '<div class="yt">YouTube</div>' : '');
+    htmlAhora(c) + (esFav(c) ? '<div class="fav">⭐</div>' : '') + (!c.urls.length ? '<div class="yt">YouTube</div>' : '');
   d.onclick = () => reproducirCanal(c);
   d.largo = () => alternarFav(c, d);
   d.canal = c;
@@ -227,7 +281,7 @@ function cambiarTab(id) {
   $('#ayuda').textContent = id === 'pod'
     ? 'OK: ver episodios · Mantén OK pulsado (o botón ☰): seguir el podcast · Atrás: volver'
     : 'OK: ver · Mantén OK pulsado (o botón ☰): añadir a favoritos · ▲ ▼ dentro del canal: cambiar de canal · Atrás: volver';
-  guardado.poner('tab', id);
+  fijo.poner('tab', id);
   if (id === 'fav') pintarFavoritos();
   else if (id === 'pod') pintarPodcasts();
   else pintarCanales(id);
@@ -339,7 +393,7 @@ function reproducirCanal(c) {
   }
   const lista = listaActual.filter(x => x.urls.length && x.tipo === c.tipo);
   const i = Math.max(0, lista.findIndex(x => x.id === c.id));
-  const datosPlay = { tipo: c.tipo, indice: i, lista: lista.map(x => ({ nombre: x.nombre, sub: x.grupo, logo: x.logo, urls: x.urls })) };
+  const datosPlay = { tipo: c.tipo, indice: i, lista: lista.map(x => ({ nombre: x.nombre, sub: x.grupo, logo: x.logo, urls: x.urls, progs: progsDe(x).slice(0, 12) })) };
   if (NATIVO) Nativo.reproducir(JSON.stringify(datosPlay));
   else { console.log('reproducir', datosPlay); aviso('▶ ' + c.nombre + ' (solo funciona en la tele)'); }
 }
@@ -347,7 +401,7 @@ function reproducirCanal(c) {
 function alternarFav(c, tarjeta) {
   if (esFav(c)) { favs = favs.filter(f => f.id !== c.id); aviso('Quitado de favoritos'); }
   else { favs.push(c); aviso('⭐ Añadido a favoritos'); }
-  guardado.poner('favs', favs);
+  fijo.poner('favs', favs);
   if (est.tab === 'fav') { const i = Array.from(tarjeta.parentNode.children).indexOf(tarjeta); pintarFavoritos(); const r = $('#rejilla').children; enfocar(r[Math.min(i, r.length - 1)]); return; }
   const marca = tarjeta.querySelector('.fav');
   if (esFav(c)) { if (!marca) tarjeta.insertAdjacentHTML('beforeend', '<div class="fav">⭐</div>'); } else if (marca) marca.remove();
@@ -357,7 +411,7 @@ function alternarPod(p, tarjeta) {
   const ya = misPods.some(x => x.id === p.id);
   if (ya) { misPods = misPods.filter(x => x.id !== p.id); aviso('Has dejado de seguirlo'); }
   else { misPods.unshift(p); aviso('⭐ Ahora lo sigues'); }
-  guardado.poner('pods', misPods);
+  fijo.poner('pods', misPods);
   if (tarjeta) {
     const marca = tarjeta.querySelector('.fav');
     if (!ya) { if (!marca) tarjeta.insertAdjacentHTML('beforeend', '<div class="fav">⭐</div>'); } else if (marca) marca.remove();
@@ -476,12 +530,51 @@ document.addEventListener('keyup', ev => {
 // Si se usa ratón o pantalla táctil
 document.addEventListener('mouseover', ev => { const f = ev.target.closest && ev.target.closest('.f'); if (f && f !== document.activeElement) f.focus({ preventScroll: true }); });
 
+/* ---------- Actualizar ---------- */
+const REL = 'https://api.github.com/repos/tartamoto-pro/Tele/releases/tags/ultima';
+let nuevaApk = null;
+async function buscarActualizacion() {
+  if (!NATIVO || !Nativo.version) return null;
+  try {
+    const r = JSON.parse(await get(REL, 15000));
+    const m = ((r.body || '') + ' ' + (r.name || '')).match(/nº\s*(\d+)/);
+    const a = (r.assets || []).find(x => /\.apk$/i.test(x.name));
+    if (m && a && +m[1] > +Nativo.version()) return { num: +m[1], url: a.browser_download_url };
+  } catch (e) {}
+  return null;
+}
+function marcarActualizar() { const b = $('#actualizar'); if (b) b.classList.toggle('nueva', !!nuevaApk); if (b) b.innerHTML = nuevaApk ? '⬇️ Nueva versión' : '⟳ Actualizar'; }
+window.progresoAct = p => {
+  const b = $('#actualizar'); if (!b) return;
+  if (p < 0) { marcarActualizar(); return; }
+  b.textContent = p >= 100 ? 'Instalando…' : `Descargando ${p}%`;
+};
+async function actualizar() {
+  const b = $('#actualizar');
+  if (!NATIVO) { location.reload(); return; }
+  b.textContent = 'Buscando…';
+  nuevaApk = await buscarActualizacion();
+  if (nuevaApk) {
+    aviso('Descargando la versión nueva de la app…');
+    b.textContent = 'Descargando…';
+    Nativo.instalar(nuevaApk.url);
+    return;
+  }
+  aviso('Ya tienes la última versión. Recargando…');
+  guardado.poner('epg', null);
+  ['md_tv', 'md_radio'].forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
+  setTimeout(() => Nativo.recargar(), 900);
+}
+
 /* ---------- Arranque ---------- */
 function reloj() { const d = new Date(); $('#reloj').textContent = d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }); }
-reloj(); setInterval(reloj, 10000);
+reloj(); setInterval(() => { reloj(); }, 10000);
+setInterval(() => { refrescarAhora(); cargarEpg(); }, 60000);
+cargarEpg();
+setTimeout(async () => { nuevaApk = await buscarActualizacion(); marcarActualizar(); }, 5000);
 pintarTabs();
 (async () => {
-  const inicio = favs.length ? 'fav' : (guardado.leer('tab', 'tv') === 'fav' ? 'tv' : guardado.leer('tab', 'tv'));
+  const inicio = favs.length ? 'fav' : (fijo.leer('tab', 'tv') === 'fav' ? 'tv' : fijo.leer('tab', 'tv'));
   est.tab = null; cambiarTab(inicio);
   // Dar tiempo a pintar y poner el foco en el primer canal
   const esperar = ms => new Promise(r => setTimeout(r, ms));

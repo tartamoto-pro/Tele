@@ -4,9 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 <title>Tele</title>
-<link rel="stylesheet" href="estilos.css">
+<style>html,body{background:#0b1020;margin:0}</style>
 </head>
 <body>
+<div id="app">
 <header>
   <div class="marca"><span class="ico">📺</span> Tele</div>
   <nav id="tabs" data-grupo="tabs"></nav>
@@ -15,6 +16,7 @@
 <div id="cats" class="fila" data-grupo="cats"></div>
 <div id="subs" class="fila" data-grupo="subs"></div>
 <main id="rejilla" data-grupo="rejilla"></main>
+<div id="info"></div>
 <div id="ayuda">OK: ver · Mantén OK pulsado (o botón ☰): añadir a favoritos · Atrás: volver</div>
 
 <div id="capa" hidden>
@@ -30,6 +32,45 @@
 </div>
 
 <div id="aviso"></div>
-<script src="app.js"></script>
+</div>
+<script>
+/* Cargador: usa siempre la última versión publicada en GitHub (vía jsDelivr).
+   Si no hay internet, usa la copia que va dentro de la app. */
+(function () {
+  var REPO = 'tartamoto-pro/Tele', RUTA = '/app/src/main/assets/web/';
+  var hecho = false;
+  function poner(base) {
+    if (hecho) return; hecho = true;
+    var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = base + 'estilos.css';
+    var s = document.createElement('script'); s.src = base + 'app.js';
+    if (base) {
+      l.onerror = function () { l.href = 'estilos.css'; };
+      s.onerror = function () { var s2 = document.createElement('script'); s2.src = 'app.js'; document.body.appendChild(s2); l.href = 'estilos.css'; };
+    }
+    document.head.appendChild(l); document.body.appendChild(s);
+  }
+  function conTiempo(p, ms) { return Promise.race([p, new Promise(function (_, r) { setTimeout(function () { r(new Error('tiempo')); }, ms); })]); }
+  var guardado = null; try { guardado = localStorage.getItem('sha_web'); } catch (e) {}
+  conTiempo(fetch('https://api.github.com/repos/' + REPO + '/commits/main', { headers: { Accept: 'application/vnd.github.sha' }, cache: 'no-store' })
+    .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); }), 4000)
+    .catch(function () { return guardado; })
+    .then(function (sha) {
+      if (!sha || !/^[0-9a-f]{40}$/.test(sha.trim())) return poner('');
+      sha = sha.trim();
+      try { localStorage.setItem('sha_web', sha); } catch (e) {}
+      var base = 'https://cdn.jsdelivr.net/gh/' + REPO + '@' + sha + RUTA;
+      return conTiempo(fetch(base + 'index.html').then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); }), 5000)
+        .then(function (html) {
+          var doc = new DOMParser().parseFromString(html, 'text/html');
+          var app = doc.getElementById('app');
+          if (app) document.getElementById('app').innerHTML = app.innerHTML;
+          window.TELE_WEB = sha.slice(0, 7);
+          poner(base);
+        })
+        .catch(function () { poner(''); });
+    })
+    .catch(function () { poner(''); });
+})();
+</script>
 </body>
 </html>

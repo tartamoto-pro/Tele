@@ -5,7 +5,11 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import java.io.File
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
@@ -24,6 +28,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
 
+const val LOCAL = "https://appassets.androidplatform.net/assets/web/index.html"
 const val UA = "Mozilla/5.0 (Linux; Android 11; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
 
 class MainActivity : Activity() {
@@ -31,6 +36,16 @@ class MainActivity : Activity() {
     private lateinit var web: WebView
     private val exec = Executors.newFixedThreadPool(4)
     private val ui = Handler(Looper.getMainLooper())
+    private val prefs by lazy { getSharedPreferences("datos", MODE_PRIVATE) }
+    private var apkPendiente: File? = null
+
+    private fun versionApp(): Long = try {
+        val pi = packageManager.getPackageInfo(packageName, 0)
+        androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(pi)
+    } catch (e: Exception) { 0L }
+
+    // La página es local; ella misma descarga la última versión del código (ver index.html)
+    private fun cargarWeb() = web.loadUrl(LOCAL)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,13 +64,51 @@ class MainActivity : Activity() {
         web.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                 loader.shouldInterceptRequest(request.url)
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                !request.url.toString().startsWith("https://appassets.androidplatform.net/")
         }
         web.addJavascriptInterface(Puente(), "Nativo")
         web.isFocusable = true
         web.isFocusableInTouchMode = true
         web.requestFocus()
-        web.loadUrl("https://appassets.androidplatform.net/assets/web/index.html")
+        cargarWeb()
     }
+
+    override fun onResume() {
+        super.onResume()
+        val f = apkPendiente
+        if (f != null && (Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls())) {
+            apkPendiente = null
+            lanzarInstalador(f)
+        }
+    }
+
+    private fun aviso(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
+
+    private fun lanzarInstalador(f: File) {
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            apkPendiente = f
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                aviso("Activa el permiso para Tele y vuelve atrás")
+            } catch (e: Exception) {
+                aviso("Activa «Instalar apps desconocidas» para Tele en Ajustes y vuelve a pulsar Actualizar")
+            }
+            return
+        }
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.archivos", f)
+            val i = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(i)
+        } catch (e: Exception) {
+            aviso("No se pudo abrir el instalador: ${e.message}")
+        }
+    }
+
+    private fun js(codigo: String) = ui.post { web.evaluateJavascript(codigo, null) }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
@@ -101,7 +154,73 @@ class MainActivity : Activity() {
         throw Exception("Demasiadas redirecciones")
     }
 
+    private fun descargarArchivo(direccion: String, destino: File) {
+        var url = direccion
+        for (i in 0 until 8) {
+            val c = URL(url).openConnection() as HttpURLConnection
+            c.connectTimeout = 15000
+            c.readTimeout = 30000
+            c.instanceFollowRedirects = false
+            c.setRequestProperty("User-Agent", UA)
+            val codigo = c.responseCode
+            if (codigo in 300..399) {
+                url = URL(URL(url), c.getHeaderField("Location")).toString(); c.disconnect(); continue
+            }
+            if (codigo !in 200..299) throw Exception("HTTP $codigo")
+            val total = c.contentLengthLong
+            var leido = 0L
+            var ultimo = -1
+            c.inputStream.use { ent ->
+                destino.outputStream().use { sal ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = ent.read(buf)
+                        if (n < 0) break
+                        sal.write(buf, 0, n)
+                        leido += n
+                        if (total > 0) {
+                            val p = (leido * 100 / total).toInt()
+                            if (p != ultimo && p % 5 == 0) { ultimo = p; js("window.progresoAct && progresoAct($p)") }
+                        }
+                    }
+                }
+            }
+            return
+        }
+        throw Exception("Demasiadas redirecciones")
+    }
+
     inner class Puente {
+        @JavascriptInterface
+        fun leer(clave: String): String = prefs.getString(clave, "") ?: ""
+
+        @JavascriptInterface
+        fun guardar(clave: String, valor: String) { prefs.edit().putString(clave, valor).apply() }
+
+        @JavascriptInterface
+        fun version(): String = versionApp().toString()
+
+        @JavascriptInterface
+        fun recargar() {
+            ui.post { web.clearCache(true); cargarWeb() }
+        }
+
+        @JavascriptInterface
+        fun instalar(url: String) {
+            exec.execute {
+                try {
+                    val f = File(cacheDir, "actualizacion/Tele.apk")
+                    f.parentFile?.mkdirs()
+                    if (f.exists()) f.delete()
+                    descargarArchivo(url, f)
+                    ui.post { lanzarInstalador(f) }
+                } catch (e: Exception) {
+                    js("window.progresoAct && progresoAct(-1)")
+                    ui.post { aviso("No se pudo descargar la actualización") }
+                }
+            }
+        }
+
         @JavascriptInterface
         fun get(url: String, id: String) {
             exec.execute {

@@ -3,6 +3,11 @@ name: Compilar APK
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "app/src/main/assets/web/**"
+      - "scripts/**"
+      - ".github/workflows/epg.yml"
+      - "README.md"
   workflow_dispatch:
 
 permissions:
