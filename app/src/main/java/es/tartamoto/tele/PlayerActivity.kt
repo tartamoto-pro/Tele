@@ -20,11 +20,13 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -106,6 +108,7 @@ class PlayerActivity : Activity() {
             .setSeekForwardIncrementMs(30000)
             .build()
         vista.player = player
+        if (tipo == "radio") vista.videoSurfaceView?.visibility = View.GONE
 
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(estado: Int) {
@@ -123,6 +126,13 @@ class PlayerActivity : Activity() {
                     }
                     else -> {}
                 }
+            }
+
+            // Si no hay imagen (radio, podcast de audio) quitamos la capa de vídeo, que si no tapa el logo en negro
+            override fun onTracksChanged(tracks: Tracks) {
+                if (tracks.isEmpty) return
+                val hayVideo = tracks.isTypeSupported(C.TRACK_TYPE_VIDEO)
+                vista.videoSurfaceView?.visibility = if (hayVideo) View.VISIBLE else View.GONE
             }
 
             override fun onPlayerError(error: PlaybackException) {
