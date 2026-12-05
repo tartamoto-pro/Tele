@@ -19,6 +19,8 @@
 
         <activity
             android:name=".MainActivity"
+            android:banner="@mipmap/banner"
+            android:icon="@mipmap/ic_launcher"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|smallestScreenSize"
             android:exported="true"
             android:launchMode="singleTask"
