@@ -132,7 +132,9 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun descargar(direccion: String): String {
+    private fun descargar(direccion: String): String = descargarBytes(direccion).toString(Charsets.UTF_8)
+
+    private fun descargarBytes(direccion: String): ByteArray {
         var url = direccion
         repeat(6) {
             val c = URL(url).openConnection() as HttpURLConnection
@@ -149,7 +151,7 @@ class MainActivity : Activity() {
                 return@repeat
             }
             if (codigo !in 200..299) throw Exception("HTTP $codigo")
-            return c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+            return c.inputStream.use { it.readBytes() }
         }
         throw Exception("Demasiadas redirecciones")
     }
@@ -227,6 +229,21 @@ class MainActivity : Activity() {
                 var ok = false
                 val texto = try {
                     val t = descargar(url); ok = true; t
+                } catch (e: Exception) {
+                    e.toString()
+                }
+                val js = "window.__resp(${JSONObject.quote(id)},$ok,${JSONObject.quote(texto)})"
+                ui.post { web.evaluateJavascript(js, null) }
+            }
+        }
+
+        // Igual que get() pero devuelve el contenido en base64 (para archivos binarios)
+        @JavascriptInterface
+        fun getB64(url: String, id: String) {
+            exec.execute {
+                var ok = false
+                val texto = try {
+                    val t = android.util.Base64.encodeToString(descargarBytes(url), android.util.Base64.NO_WRAP); ok = true; t
                 } catch (e: Exception) {
                     e.toString()
                 }

@@ -225,7 +225,7 @@ class PlayerActivity : Activity() {
         pie.textSize = 14f
         pie.text = when (tipo) {
             "podcast" -> "OK: pausa y controles · ◀ ▶: retroceder / avanzar · Atrás: salir"
-            else -> "▲ ▼ cambiar de ${if (tipo == "radio") "emisora" else "canal"} · OK: info · Atrás: volver"
+            else -> "▲ ▼ cambiar de ${if (tipo == "radio") "emisora" else "canal"} · ◀ ▶ retroceder / avanzar · ⏯ pausa · Atrás: volver"
         }
         banda.addView(pie)
         val lp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -366,8 +366,9 @@ class PlayerActivity : Activity() {
         when (event.keyCode) {
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_DOWN -> { cambiar(-1); return true }
             KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_UP -> { cambiar(1); return true }
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_LEFT,
-            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_INFO -> {
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> { retroceder(); return true }
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { avanzar(); return true }
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_INFO -> {
                 if (banda.visibility == View.VISIBLE && tipo != "radio") banda.visibility = View.GONE else mostrarBanda(if (tipo == "radio") 0 else 6000)
                 return true
             }
@@ -377,6 +378,44 @@ class PlayerActivity : Activity() {
             }
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    // ---- Volver atrás en el directo (si la cadena lo permite) ----
+    private fun ventana(): Long { val d = player.duration; return if (d == C.TIME_UNSET || d < 0) 0L else d }
+
+    private fun retraso(): Long = (ventana() - player.currentPosition).coerceAtLeast(0L)
+
+    private fun minutos(ms: Long): String {
+        val s = ms / 1000
+        return if (s >= 3600) "${s / 3600} h ${(s % 3600) / 60} min" else if (s >= 60) "${s / 60} min" else "$s s"
+    }
+
+    private fun estadoRetraso() {
+        val r = retraso()
+        bandaEstado.text = if (r < 40_000) "🔴 En directo · se puede retroceder hasta ${minutos(ventana())}"
+        else "⏪ Vas ${minutos(r)} por detrás del directo · ▶ para avanzar"
+        mostrarBanda(if (tipo == "radio") 0 else 5000)
+    }
+
+    private fun retroceder() {
+        if (!listo || !player.isCurrentMediaItemSeekable || ventana() < 90_000) {
+            bandaEstado.text = "Este canal no deja retroceder"
+            mostrarBanda(if (tipo == "radio") 0 else 4000)
+            return
+        }
+        player.seekTo((player.currentPosition - 30_000).coerceAtLeast(0L))
+        estadoRetraso()
+    }
+
+    private fun avanzar() {
+        if (!listo || !player.isCurrentMediaItemSeekable || ventana() < 90_000) {
+            bandaEstado.text = "🔴 En directo"
+            mostrarBanda(if (tipo == "radio") 0 else 4000)
+            return
+        }
+        if (retraso() < 70_000) player.seekToDefaultPosition()
+        else player.seekTo(player.currentPosition + 30_000)
+        ui.postDelayed({ estadoRetraso() }, 300)
     }
 
     private fun guardarPosicion() {

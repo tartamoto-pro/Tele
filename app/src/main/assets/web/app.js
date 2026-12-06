@@ -10,6 +10,7 @@ const TABS = [
   { id: 'tv', txt: '📺 Televisión' },
   { id: 'radio', txt: '📻 Radio' },
   { id: 'pod', txt: '🎙️ Podcasts' },
+  { id: 'rtve', txt: '⏪ Ya emitido' },
 ];
 
 const GENEROS = [
@@ -161,6 +162,7 @@ function refrescarAhora() {
 // Barra inferior con lo que echan en el canal seleccionado
 function pintarInfo() {
   const e = document.activeElement, info = $('#info');
+  if (e && e.id === 'actualizar') { info.innerHTML = '<b>Actualizar</b> <span class="sep">·</span> Busca una versión nueva de la app y recarga los canales'; info.classList.add('ver'); return; }
   const c = e && e.canal;
   if (!c) { info.innerHTML = ''; info.classList.remove('ver'); return; }
   let h = `<b>${esc(c.nombre)}</b>`;
@@ -173,6 +175,165 @@ function pintarInfo() {
   info.innerHTML = h; info.classList.add('ver');
 }
 document.addEventListener('focusin', pintarInfo);
+
+/* ---------- Ya emitido: RTVE Play a la carta ---------- */
+const RTVE_DEF = [
+  ['telediario-1', 'Telediario 1'], ['telediario-2', 'Telediario 2'], ['la-revuelta', 'La Revuelta'],
+  ['la-promesa', 'La Promesa'], ['valle-salvaje', 'Valle Salvaje'], ['saber-vivir', 'Saber vivir'],
+  ['aqui-la-tierra', 'Aquí la Tierra'], ['informe-semanal', 'Informe Semanal'], ['comando-actualidad', 'Comando Actualidad'],
+  ['la-hora-de-la-1', 'La hora de La 1'], ['malas-lenguas', 'Malas lenguas'], ['el-cazador', 'El Cazador'],
+  ['masterchef', 'MasterChef'], ['estudio-estadio', 'Estudio Estadio'], ['cuentame-como-paso', 'Cuéntame cómo pasó'],
+  ['la-aventura-del-saber', 'La aventura del saber'],
+];
+let rtveProgs = fijo.leer('rtveProgs', null) || RTVE_DEF.map(([slug, nombre]) => ({ slug, nombre }));
+const rtveIds = guardado.leer('rtveIds', {});
+const cacheEps = {};
+const slugDe = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+async function rtveId(slug) {
+  if (rtveIds[slug]) return rtveIds[slug];
+  const html = await get(`https://www.rtve.es/play/videos/${slug}/`, 20000);
+  const m = html.match(/<meta[^>]*name=["']DC\.identifier["'][^>]*content=["'](\d+)/i) || html.match(/content=["'](\d+)["'][^>]*name=["']DC\.identifier/i);
+  if (!m) throw new Error('sin id');
+  rtveIds[slug] = m[1]; guardado.poner('rtveIds', rtveIds);
+  return m[1];
+}
+function fechaRtve(t) {
+  const m = String(t || '').match(/(\d{2})-(\d{2})-(\d{4})(?:\s+(\d{2}):(\d{2}))?/);
+  return m ? new Date(+m[3], +m[2] - 1, +m[1], +(m[4] || 0), +(m[5] || 0)) : null;
+}
+async function rtveEpisodios(prog) {
+  const k = prog.slug;
+  if (cacheEps[k] && Date.now() - cacheEps[k].t < 20 * 60e3) return cacheEps[k].eps;
+  const id = await rtveId(prog.slug);
+  const base = `https://www.rtve.es/api/programas/${id}/videos?page=1&size=40`;
+  let items = [];
+  try { items = JSON.parse(await get(base + '&type=39816')).page.items || []; } catch (e) {}
+  if (!items.length) items = JSON.parse(await get(base)).page.items || [];
+  const eps = items.map(v => ({
+    id: String(v.id), titulo: (v.longTitle || v.title || '').trim(), prog: prog.nombre,
+    img: v.thumbnail || v.image || v.imageSEO || '', dur: v.duration ? Math.round(v.duration / 60000) : 0,
+    fecha: fechaRtve(v.dateOfEmission) || fechaRtve(v.publicationDate),
+  })).filter(e => e.id && e.titulo);
+  cacheEps[k] = { t: Date.now(), eps };
+  return eps;
+}
+// Descifra la imagen PNG en la que RTVE esconde las direcciones del vídeo (igual que su reproductor web)
+function rtveUrlsDePng(b64) {
+  const bin = atob(b64); let pos = 8; const out = [];
+  const u32 = () => { const v = ((bin.charCodeAt(pos) << 24) | (bin.charCodeAt(pos + 1) << 16) | (bin.charCodeAt(pos + 2) << 8) | bin.charCodeAt(pos + 3)) >>> 0; pos += 4; return v; };
+  const alfabeto = d => { const a = []; let e = 0, n = 0; for (const ch of d) { if (n === 0) { a.push(ch); n = e = (e + 1) % 4; } else n--; } return a; };
+  const url = (alf, d) => { let u = '', f = 0, e = 3, b = 1, l = 0; for (const ch of d) { if (f === 0) { l = parseInt(ch, 10) * 10; f = 1; } else if (e === 0) { l += parseInt(ch, 10); u += alf[l]; e = (b + 3) % 4; f = 0; b++; } else e--; } return u; };
+  while (pos + 8 <= bin.length) {
+    const len = u32(); const tipo = bin.substr(pos, 4); pos += 4;
+    if (tipo === 'IEND') break;
+    let d = bin.substr(pos, len); pos += len;
+    if (tipo === 'tEXt') {
+      d = d.replace(/\0/g, '');
+      const i = d.indexOf('#'); if (i < 0) { pos += 4; continue; }
+      const alf = d.slice(0, i), resto = d.slice(i + 1), j = resto.lastIndexOf('%%');
+      out.push({ q: j >= 0 ? resto.slice(0, j) : '', url: url(alfabeto(alf), j >= 0 ? resto.slice(j + 2) : resto) });
+    }
+    pos += 4;
+  }
+  return out;
+}
+function getB64(url) {
+  return new Promise((res, rej) => { const id = 'b' + (++nPet); pend[id] = { res, rej }; Nativo.getB64(url, id); setTimeout(() => { if (pend[id]) { delete pend[id]; rej(new Error('Tiempo agotado')); } }, 30000); });
+}
+async function verRtve(ep) {
+  if (!NATIVO || typeof Nativo.getB64 !== 'function') { aviso('Pulsa «Actualizar» para instalar la versión nueva de la app'); return; }
+  aviso('Cargando «' + ep.titulo.slice(0, 40) + '»…');
+  const urls = [];
+  for (const m of ['rtveplayw', 'default']) {
+    try { rtveUrlsDePng(await getB64(`https://www.rtve.es/ztnr/movil/thumbnail/${m}/videos/${ep.id}.png?q=v2`)).forEach(x => urls.push(x)); } catch (e) {}
+  }
+  const orden = ['HD_FULL', 'HD_READY', 'HQ', 'Alta', 'Media', ''];
+  const lista = [...new Map(urls.filter(x => /^https?:/.test(x.url)).map(x => [x.url, x])).values()]
+    .sort((a, b) => { const r = x => { const i = orden.indexOf(x.q); return i < 0 ? 6 : i; }; return r(a) - r(b) || (/\.mpd/.test(a.url) ? 1 : 0) - (/\.mpd/.test(b.url) ? 1 : 0); })
+    .map(x => x.url);
+  if (!lista.length) { aviso('Este vídeo no se puede ver ahora mismo'); return; }
+  const d = { tipo: 'podcast', indice: 0, lista: [{ nombre: ep.titulo, sub: ep.prog + (ep.fecha ? ' · ' + fmtDia(ep.fecha) : ''), logo: ep.img, urls: lista }] };
+  Nativo.reproducir(JSON.stringify(d));
+}
+function fmtDia(f) {
+  const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
+  const d0 = new Date(f); d0.setHours(0, 0, 0, 0);
+  const dif = Math.round((hoy - d0) / 864e5);
+  const h = f.getHours() || f.getMinutes() ? ' ' + f.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }) : '';
+  if (dif === 0) return 'Hoy' + h;
+  if (dif === 1) return 'Ayer' + h;
+  return f.toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric', month: 'short' }) + h;
+}
+function tarjetaEp(ep) {
+  const d = el('div', 'card vid f');
+  d.innerHTML = `<div class="logo">${ep.img ? `<img src="${esc(ep.img)}" alt="" onerror="this.remove()">` : ''}</div><div class="nom">${esc(ep.titulo)}</div>` +
+    `<div class="sub">${esc([ep.prog, ep.fecha ? fmtDia(ep.fecha) : '', ep.dur ? ep.dur + ' min' : ''].filter(Boolean).join(' · '))}</div>`;
+  d.onclick = () => verRtve(ep);
+  return d;
+}
+async function pintarRtve() {
+  const cats = $('#cats'), rej = $('#rejilla');
+  $('#subs').innerHTML = ''; rej.className = 'vids';
+  const g = est.cat.rtve || 'ultimos'; est.cat.rtve = g;
+  cats.innerHTML = '';
+  const elegir = id => () => { est.cat.rtve = id; const f = document.activeElement; pintarRtve().then(() => restaurarFoco(f, '#cats')); };
+  cats.appendChild(chip('🕒 Últimos 7 días', null, g === 'ultimos', elegir('ultimos')));
+  rtveProgs.forEach(p => { const c = chip(p.nombre, null, g === p.slug, elegir(p.slug)); c.largo = () => quitarPrograma(p); cats.appendChild(c); });
+  const add = chip('➕ Añadir programa', null, false, añadirPrograma, false); cats.appendChild(add);
+  rej.innerHTML = ''; rej.appendChild(vacio('Cargando lo último de RTVE Play', true));
+  let eps = [];
+  try {
+    if (g === 'ultimos') {
+      const r = await Promise.allSettled(rtveProgs.map(p => rtveEpisodios(p)));
+      const limite = Date.now() - 7 * 864e5;
+      eps = r.flatMap(x => x.status === 'fulfilled' ? x.value : []).filter(e => e.fecha && e.fecha.getTime() > limite);
+      // Los programas que no existen en RTVE Play se quitan de la lista
+      const malos = rtveProgs.filter((p, i) => r[i].status === 'rejected' && !rtveIds[p.slug]);
+      if (malos.length && malos.length < rtveProgs.length) { rtveProgs = rtveProgs.filter(p => !malos.includes(p)); fijo.poner('rtveProgs', rtveProgs); }
+    } else {
+      const p = rtveProgs.find(x => x.slug === g); if (p) eps = await rtveEpisodios(p);
+    }
+  } catch (e) {
+    if (est.tab !== 'rtve' || est.cat.rtve !== g) return;
+    rej.innerHTML = ''; rej.appendChild(vacio('No se ha podido cargar. Revisa la conexión.')); return;
+  }
+  if (est.tab !== 'rtve' || est.cat.rtve !== g) return;
+  eps.sort((a, b) => (b.fecha || 0) - (a.fecha || 0));
+  rej.innerHTML = '';
+  if (!eps.length) { rej.appendChild(vacio('No hay nada en los últimos días.')); return; }
+  eps.slice(0, 120).forEach(e => rej.appendChild(tarjetaEp(e)));
+  if (g === 'ultimos' && est.cat.rtve === 'ultimos') pintarCatsRtve();
+}
+function pintarCatsRtve() {
+  // Repinta los chips por si se han quitado programas que no existen
+  const act = document.activeElement && document.activeElement.closest('#cats') ? document.activeElement.textContent : null;
+  const cats = $('#cats'); const g = est.cat.rtve;
+  if (cats.querySelectorAll('.chip').length === rtveProgs.length + 2) return;
+  cats.innerHTML = '';
+  const elegir = id => () => { est.cat.rtve = id; const f = document.activeElement; pintarRtve().then(() => restaurarFoco(f, '#cats')); };
+  cats.appendChild(chip('🕒 Últimos 7 días', null, g === 'ultimos', elegir('ultimos')));
+  rtveProgs.forEach(p => { const c = chip(p.nombre, null, g === p.slug, elegir(p.slug)); c.largo = () => quitarPrograma(p); cats.appendChild(c); });
+  cats.appendChild(chip('➕ Añadir programa', null, false, añadirPrograma, false));
+  if (act) { const e = Array.from(cats.querySelectorAll('.f')).find(x => x.textContent === act); if (e) enfocar(e); }
+}
+async function añadirPrograma() {
+  const t = (await pedirTexto('Nombre del programa (como sale en RTVE Play)')).trim();
+  if (!t) return;
+  const slug = slugDe(t);
+  if (rtveProgs.some(p => p.slug === slug)) { aviso('Ya está en la lista'); return; }
+  aviso('Buscando «' + t + '» en RTVE Play…');
+  try { await rtveId(slug); } catch (e) { aviso('No lo encuentro en RTVE Play. Prueba con el nombre exacto.'); return; }
+  rtveProgs.push({ slug, nombre: t }); fijo.poner('rtveProgs', rtveProgs);
+  est.cat.rtve = slug; await pintarRtve();
+  enfocar(Array.from($('#cats').querySelectorAll('.f')).find(x => x.textContent === t));
+}
+function quitarPrograma(p) {
+  rtveProgs = rtveProgs.filter(x => x !== p); fijo.poner('rtveProgs', rtveProgs);
+  aviso('Quitado: ' + p.nombre);
+  if (est.cat.rtve === p.slug) est.cat.rtve = 'ultimos';
+  pintarRtve().then(() => enfocar($('#cats .activo')));
+}
 
 /* ---------- Podcasts (directorio de Apple Podcasts) ---------- */
 const normPod = r => ({ id: String(r.collectionId), nombre: r.collectionName || r.trackName, autor: r.artistName || '', img: r.artworkUrl600 || r.artworkUrl100 || '', feed: r.feedUrl });
@@ -240,7 +401,7 @@ function pintarTabs() {
     b.onclick = () => cambiarTab(t.id);
     nav.appendChild(b);
   }
-  const u = el('div', 'tab f extra', '⟳ Actualizar'); u.id = 'actualizar'; u.onclick = actualizar;
+  const u = el('div', 'tab f extra', '⟳'); u.id = 'actualizar'; u.onclick = actualizar;
   nav.appendChild(u);
 }
 
@@ -278,12 +439,15 @@ function cambiarTab(id) {
   if (est.tab === id && $('#rejilla').children.length) return;
   est.tab = id;
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('activo', t.dataset.tab === id));
-  $('#ayuda').textContent = id === 'pod'
+  $('#ayuda').textContent = id === 'rtve'
+    ? 'Programas de RTVE ya emitidos · OK: ver · Mantén OK pulsado sobre un programa: quitarlo · Atrás: volver'
+    : id === 'pod'
     ? 'OK: ver episodios · Mantén OK pulsado (o botón ☰): seguir el podcast · Atrás: volver'
-    : 'OK: ver · Mantén OK pulsado (o botón ☰): añadir a favoritos · ▲ ▼ dentro del canal: cambiar de canal · Atrás: volver';
+    : 'OK: ver · Mantén OK pulsado (o botón ☰): favoritos · En el canal: ▲ ▼ cambiar · ◀ ▶ retroceder · Atrás: volver';
   fijo.poner('tab', id);
   if (id === 'fav') pintarFavoritos();
   else if (id === 'pod') pintarPodcasts();
+  else if (id === 'rtve') pintarRtve();
   else pintarCanales(id);
 }
 
@@ -544,7 +708,7 @@ async function buscarActualizacion() {
   } catch (e) {}
   return null;
 }
-function marcarActualizar() { const b = $('#actualizar'); if (b) b.classList.toggle('nueva', !!nuevaApk); if (b) b.innerHTML = nuevaApk ? '⬇️ Nueva versión' : '⟳ Actualizar'; }
+function marcarActualizar() { const b = $('#actualizar'); if (b) b.classList.toggle('nueva', !!nuevaApk); if (b) b.innerHTML = nuevaApk ? '⬇️ Nueva versión' : '⟳'; }
 window.progresoAct = p => {
   const b = $('#actualizar'); if (!b) return;
   if (p < 0) { marcarActualizar(); return; }
